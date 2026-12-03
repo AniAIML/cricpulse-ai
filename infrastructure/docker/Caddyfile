@@ -1,0 +1,24 @@
+:8080 {
+  encode gzip
+
+  @apk {
+    path /CricPulseAI.apk
+  }
+  handle @apk {
+    root * /srv/downloads
+    header Content-Type application/vnd.android.package-archive
+    header Content-Disposition "attachment; filename=\"CricPulseAI.apk\""
+    file_server
+  }
+
+  @backend {
+    path /api/* /ws/*
+  }
+  handle @backend {
+    reverse_proxy backend:8010
+  }
+
+  handle {
+    reverse_proxy web:3000
+  }
+}

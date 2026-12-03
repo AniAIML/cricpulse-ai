@@ -1,0 +1,55 @@
+services:
+  backend:
+    build:
+      context: ../../backend
+      dockerfile: ../infrastructure/docker/Dockerfile.backend
+    restart: unless-stopped
+    environment:
+      ENVIRONMENT: production
+      # SQLite on a persistent volume keeps the $0 t3.small lean; swap to Supabase Postgres via DATABASE_URL anytime.
+      DATABASE_URL: ${CRICPULSE_DATABASE_URL:-sqlite:////data/cricpulse.db}
+      JWT_SECRET_KEY: ${CRICPULSE_JWT_SECRET:-cricpulse-prod-jwt-secret-2026}
+      CORS_ORIGINS: ${CRICPULSE_CORS_ORIGINS:-http://localhost:3000,http://16.178.217.215:8080}
+      CRICKET_PROVIDER: ${CRICKET_PROVIDER:-auto}
+      CRICAPI_KEY: ${CRICAPI_KEY:-}
+      AI_PROVIDER: ${AI_PROVIDER:-auto}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      BEDROCK_ENABLED: ${BEDROCK_ENABLED:-true}
+      BEDROCK_REGION: ${BEDROCK_REGION:-ap-southeast-2}
+      BEDROCK_MODEL: ${BEDROCK_MODEL:-apac.amazon.nova-lite-v1:0}
+    volumes:
+      - cricpulse_data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8010/api/v1/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  web:
+    build:
+      context: ../../apps/web
+      dockerfile: ../../infrastructure/docker/Dockerfile.web
+      args:
+        BACKEND_INTERNAL_URL: http://backend:8010
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    environment:
+      BACKEND_INTERNAL_URL: http://backend:8010
+
+  proxy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      - web
+      - backend
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ../../downloads:/srv/downloads:ro
+
+volumes:
+  cricpulse_data:

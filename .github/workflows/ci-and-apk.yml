@@ -1,0 +1,59 @@
+name: CricPulse AI — Full CI & Flutter Android APK/AAB
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  backend-and-web-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install & Test FastAPI Backend
+        working-directory: backend
+        run: |
+          pip install -r requirements.txt
+          pytest -v
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Typecheck, Test & Build Next.js Web
+        working-directory: apps/web
+        run: |
+          npm ci --no-audit --no-fund
+          npm run typecheck
+          npm test
+          npm run build
+
+  build-flutter-mobile:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: "stable"
+      - name: Run Flutter Widget Tests & Build Android APK + AAB
+        working-directory: apps/mobile
+        run: |
+          flutter pub get
+          flutter test
+          flutter build apk --release --dart-define=API_BASE_URL=http://16.178.217.215:8080
+          flutter build appbundle --release --dart-define=API_BASE_URL=http://16.178.217.215:8080
+      - name: Upload CricPulse AI Android APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: cricpulse-ai-android-apk
+          path: apps/mobile/build/app/outputs/flutter-apk/app-release.apk
+      - name: Upload CricPulse AI Android App Bundle (AAB)
+        uses: actions/upload-artifact@v4
+        with:
+          name: cricpulse-ai-android-aab
+          path: apps/mobile/build/app/outputs/bundle/release/app-release.aab
