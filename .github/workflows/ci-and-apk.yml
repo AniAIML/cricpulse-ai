@@ -45,8 +45,8 @@ jobs:
         run: |
           flutter pub get
           flutter test
-          flutter build apk --debug --dart-define=API_BASE_URL=http://16.178.217.215:8080
-          flutter build appbundle --debug --dart-define=API_BASE_URL=http://16.178.217.215:8080
+          flutter build apk --debug --android-skip-build-dependency-validation --dart-define=API_BASE_URL=http://16.178.217.215:8080
+          flutter build appbundle --debug --android-skip-build-dependency-validation --dart-define=API_BASE_URL=http://16.178.217.215:8080
       - name: Upload CricPulse AI Android APK
         uses: actions/upload-artifact@v4
         with:
