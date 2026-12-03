@@ -203,23 +203,24 @@ class FormatWinProbabilityEngine:
         # Canonical domain state-grid features:
         # [rr_diff (crr - rrr or crr - par_rr), wickets_in_hand_norm, progress_ratio, team_strength_diff]
         rng = np.random.default_rng(42)
-        for fmt, rpo_scale, wkt_weight in [("T20", 1.15, 1.35), ("ODI", 0.95, 1.55), ("TEST", 0.65, 1.85)]:
-            n = 480
+        for fmt, rpo_scale, wkt_weight in [("T20", 0.38, 0.95), ("ODI", 0.32, 1.05), ("TEST", 0.25, 1.15)]:
+            n = 600
             rr_diff = rng.uniform(-5.0, 5.0, size=n)
             wkts_hand = rng.uniform(0.0, 1.0, size=n)
             progress = rng.uniform(0.05, 0.98, size=n)
             strength = rng.uniform(-0.35, 0.35, size=n)
 
+            # First innings uncertainty stays gentle until death overs; second innings tightens with progress
             logits = (
-                (rr_diff * rpo_scale * (0.7 + 0.6 * progress))
-                + ((wkts_hand - 0.55) * wkt_weight * 2.4)
-                + (strength * 1.6)
+                (rr_diff * rpo_scale * (0.45 + 0.55 * progress))
+                + ((wkts_hand - 0.55) * wkt_weight * 1.6)
+                + (strength * 1.1)
             )
             probs = 1.0 / (1.0 + np.exp(-logits))
             y = (probs >= 0.5).astype(int)
             X = np.column_stack([rr_diff, wkts_hand, progress, strength])
 
-            clf = LogisticRegression(C=1.0, max_iter=300)
+            clf = LogisticRegression(C=0.45, max_iter=300)
             clf.fit(X, y)
             self._models[fmt] = clf
 

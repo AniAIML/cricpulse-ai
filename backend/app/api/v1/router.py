@@ -132,6 +132,14 @@ async def get_home_dashboard(
     db: Session = Depends(get_db),
     user: User | None = Depends(get_optional_user),
 ):
+    if refresh:
+        cache_manager.invalidate_prefix("api:home_bundle")
+        cache_manager.invalidate_prefix("bundle:")
+    if not user and not refresh:
+        cached_home = cache_manager.get("api:home_bundle:anon")
+        if cached_home is not None:
+            return cached_home
+
     await sync_cricapi_into_db(db, force=refresh)
     all_matches = db.query(Match).order_by(Match.start_time.desc()).all()
     cards = [serialize_match_card(db, m) for m in all_matches]
@@ -206,7 +214,7 @@ async def get_home_dashboard(
         }
     )
 
-    return {
+    payload = {
         "provider_mode": {
             "provider_id": active_prov.provider_id,
             "display_name": active_prov.display_name,
@@ -223,6 +231,9 @@ async def get_home_dashboard(
         "favorite_team_ids": fav_team_ids,
         "ai_spotlight": spotlight,
     }
+    if not user:
+        cache_manager.set("api:home_bundle:anon", payload, ttl_seconds=60)
+    return payload
 
 
 # ========================== MATCHES & LIVE CENTRE ==========================
@@ -283,6 +294,34 @@ def get_upcoming_matches(db: Session = Depends(get_db)):
 def get_completed_matches(db: Session = Depends(get_db)):
     rows = db.query(Match).filter(Match.status == "COMPLETED").order_by(Match.start_time.desc()).all()
     return {"is_demo": cricket_data_service.active_provider().is_demo, "matches": [serialize_match_card(db, m) for m in rows]}
+
+
+@router.get("/matches/{match_id}/bundle", tags=["matches"])
+async def get_match_bundle(
+    match_id: str,
+    lang: str = Query(default="en", pattern="^(en|hi|bn)$"),
+    filter_type: str = Query(default="all"),
+    db: Session = Depends(get_db),
+):
+    cache_key = f"bundle:{match_id}:{lang}:{filter_type}"
+    cached = cache_manager.get(cache_key)
+    if cached is not None:
+        return cached
+
+    m = _find_match_or_404(db, match_id)
+    await enrich_match_scorecard_from_cricapi(db, m)
+    overview = serialize_match_detail(db, m)
+    scorecard = serialize_scorecard(db, m)
+    analytics = serialize_match_analytics(db, m)
+    comm = get_match_commentary(match_id=m.id, lang=lang, filter_type=filter_type, db=db)
+    bundle = {
+        "overview": overview,
+        "scorecard": scorecard,
+        "analytics": analytics,
+        "commentary": comm.get("deliveries", []),
+    }
+    cache_manager.set(cache_key, bundle, ttl_seconds=60)
+    return bundle
 
 
 @router.get("/matches/{match_id}", tags=["matches"])

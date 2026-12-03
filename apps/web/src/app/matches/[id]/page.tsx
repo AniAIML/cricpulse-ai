@@ -40,25 +40,20 @@ export default function LiveMatchDetailPage() {
 
   useEffect(() => {
     if (!matchId) return;
-    Promise.all([
-      apiFetch(`/api/v1/matches/${matchId}`),
-      apiFetch(`/api/v1/matches/${matchId}/scorecard`),
-      apiFetch(`/api/v1/matches/${matchId}/analytics`),
-    ])
-      .then(([m, sc, an]) => {
-        setMatch(m);
-        setScorecard(sc);
-        setAnalytics(an);
-        setError(null);
-      })
-      .catch((err) => setError(err.message));
-  }, [matchId]);
-
-  useEffect(() => {
-    if (!matchId) return;
-    apiFetch(`/api/v1/matches/${matchId}/commentary?lang=${language}&filter_type=${commFilter}`)
-      .then((res) => setCommentary(res.deliveries || []))
-      .catch(() => setCommentary([]));
+    const loadBundle = () => {
+      apiFetch(`/api/v1/matches/${matchId}/bundle?lang=${language}&filter_type=${commFilter}`)
+        .then((b) => {
+          setMatch(b.overview);
+          setScorecard(b.scorecard);
+          setAnalytics(b.analytics);
+          setCommentary(b.commentary || []);
+          setError(null);
+        })
+        .catch((err) => setError(err.message));
+    };
+    loadBundle();
+    const poll = setInterval(loadBundle, 35_000);
+    return () => clearInterval(poll);
   }, [matchId, language, commFilter]);
 
   // Connect live WebSocket snapshot channel when available

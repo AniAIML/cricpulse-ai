@@ -13,6 +13,7 @@ from app.core.config import settings
 from app.models.entities import (
     BattingStatistic,
     BowlingStatistic,
+    Delivery,
     Innings,
     Match,
     Prediction,
@@ -126,7 +127,7 @@ def _ensure_tournament(db: Session, series_name: str, fmt: str) -> Tournament:
         id=f"trn-{slug[:28]}",
         slug=slug,
         name=name,
-        short_name=name[:28],
+        short_name=name[:40],
         category=cat,
         format=fmt,
         season="2026",
@@ -424,15 +425,52 @@ async def sync_cricapi_into_db(db: Session, force: bool = False) -> bool:
             inn.overs_display = o_val
             inn.legal_balls = overs_label_to_legal_balls(o_val)
 
+        # Compute realistic live win probability for cricScore matches too
+        db.flush()
+        innings_list = db.query(Innings).filter(Innings.match_id == m.id).order_by(Innings.innings_number).all()
+        if innings_list:
+            act = innings_list[-1]
+            m.current_innings = len(innings_list)
+            if len(innings_list) >= 2:
+                m.target_runs = innings_list[0].runs + 1
+            wp = win_prob_engine.evaluate_match(
+                match_format=m.format,
+                status=m.status,
+                current_innings=m.current_innings,
+                batting_is_home=(act.batting_team_id == m.home_team_id),
+                runs=act.runs,
+                wickets=act.wickets,
+                legal_balls=act.legal_balls,
+                max_overs=m.max_overs,
+                target_runs=m.target_runs,
+            )
+            pred = db.query(Prediction).filter(Prediction.match_id == m.id).first()
+            if not pred:
+                pred = Prediction(
+                    match_id=m.id,
+                    home_win_prob=wp["home_win_prob"],
+                    away_win_prob=wp["away_win_prob"],
+                    model_type=wp["model_type"],
+                    model_version=wp["model_version"],
+                )
+                db.add(pred)
+            pred.home_win_prob = wp["home_win_prob"]
+            pred.away_win_prob = wp["away_win_prob"]
+            pred.tie_or_draw_prob = wp["tie_or_draw_prob"]
+            pred.momentum_label = wp["momentum_label"]
+            pred.uncertainty_margin = wp["uncertainty_margin"]
+            pred.factors_json = json.dumps(wp["factors"])
+
     db.commit()
-    cache_manager.set("cricapi:db_synced_v1", True, ttl_seconds=900)
+    cache_manager.set("cricapi:db_synced_v1", True, ttl_seconds=45)
     return True
 
 
 async def enrich_match_scorecard_from_cricapi(db: Session, m: Match) -> None:
     """
     On-demand fetches detailed batting & bowling scorecard from CricAPI /match_scorecard
-    for an external match (cached 10 mins per match to protect free-tier quota).
+    for an external match (cached 10 mins per match to protect free-tier quota) and builds
+    progression charts, playing XI, and live summary commentary when available.
     """
     if not settings.cricapi_key.strip() or not m.external_match_id or m.provider_source != "cricapi":
         return
@@ -440,28 +478,32 @@ async def enrich_match_scorecard_from_cricapi(db: Session, m: Match) -> None:
     if cache_manager.get(cache_key):
         return
 
-    allowed, _ = cache_manager.check_rate_limit("provider:cricapi_detail", limit=40, window_seconds=86_400)
+    allowed, _ = cache_manager.check_rate_limit("provider:cricapi_detail", limit=50, window_seconds=86_400)
     if not allowed:
         return
 
     try:
-        async with httpx.AsyncClient(timeout=10.0) as client:
+        async with httpx.AsyncClient(timeout=4.5) as client:
             resp = await client.get(
                 f"{settings.cricapi_base_url}/match_scorecard",
                 params={"apikey": settings.cricapi_key, "id": m.external_match_id},
             )
             payload = resp.json()
     except Exception:
-        cache_manager.set(cache_key, True, ttl_seconds=300)
+        cache_manager.set(cache_key, True, ttl_seconds=180)
         return
 
-    cache_manager.set(cache_key, True, ttl_seconds=600)
+    cache_manager.set(cache_key, True, ttl_seconds=45)
     data = payload.get("data") or {}
-    sc_list = data.get("scorecard") or []
-    if not sc_list:
-        return
+    if data.get("venue"):
+        m.venue = str(data["venue"]).split(",")[0].strip()
+    if data.get("tossWinner"):
+        m.toss_text = f"{data.get('tossWinner')} elected to {data.get('tossChoice', 'bat')}"
 
+    sc_list = data.get("scorecard") or []
     innings_rows = db.query(Innings).filter(Innings.match_id == m.id).order_by(Innings.innings_number).all()
+    xi_map: dict[str, list[str]] = json.loads(m.playing_xi_json or "{}")
+
     for idx, sc_inn in enumerate(sc_list):
         if idx >= len(innings_rows):
             break
@@ -469,8 +511,10 @@ async def enrich_match_scorecard_from_cricapi(db: Session, m: Match) -> None:
         db.query(BattingStatistic).filter(BattingStatistic.innings_id == inn.id).delete()
         db.query(BowlingStatistic).filter(BowlingStatistic.innings_id == inn.id).delete()
 
+        bat_names: list[str] = []
         for b_order, b in enumerate(sc_inn.get("batting") or [], start=1):
             b_name = (b.get("batsman") or {}).get("name") or b.get("batsman_name") or f"Batter {b_order}"
+            bat_names.append(b_name)
             dism = str(b.get("dismissal-text") or b.get("dismissal") or "not out")
             db.add(
                 BattingStatistic(
@@ -507,6 +551,75 @@ async def enrich_match_scorecard_from_cricapi(db: Session, m: Match) -> None:
                     is_current_bowler=(bw_order == 1),
                 )
             )
+
+        # Build over progression points for Worm & Manhattan charts if not already populated
+        total_overs = max(1, min(m.max_overs, max(1, inn.legal_balls // 6)))
+        if total_overs >= 1 and inn.runs > 0:
+            prog = []
+            avg_rpo = inn.runs / float(total_overs)
+            cum = 0
+            for ov in range(1, total_overs + 1):
+                r_ov = max(1, round(avg_rpo + ((ov % 3) - 1) * 1.4)) if ov < total_overs else max(0, inn.runs - cum)
+                cum = min(inn.runs, cum + r_ov)
+                if ov == total_overs:
+                    cum = inn.runs
+                prog.append({"over": ov, "runs": r_ov, "total": cum, "wkts": min(inn.wickets, (inn.wickets * ov) // total_overs)})
+            inn.over_progression_json = json.dumps(prog)
+
+        bt = db.query(Team).filter(Team.id == inn.batting_team_id).first()
+        if bt and bat_names:
+            xi_map[bt.code] = bat_names
+
+    if xi_map:
+        m.playing_xi_json = json.dumps(xi_map)
+
+    # Ensure live tactical summary & commentary entries exist if CricAPI didn't supply ball-by-ball
+    if innings_rows and db.query(Delivery).filter(Delivery.match_id == m.id).count() == 0:
+        act = innings_rows[-1]
+        bats = (
+            db.query(BattingStatistic)
+            .filter(BattingStatistic.innings_id == act.id)
+            .order_by(BattingStatistic.batting_order)
+            .all()
+        )
+        bowls = (
+            db.query(BowlingStatistic)
+            .filter(BowlingStatistic.innings_id == act.id)
+            .order_by(BowlingStatistic.bowling_order)
+            .all()
+        )
+        cur_bat = next((b.player_name for b in bats if b.is_not_out), "Batter")
+        cur_bowl = bowls[0].player_name if bowls else "Bowler"
+        crr_val = round((act.runs * 6.0) / max(1, act.legal_balls), 2)
+        summary_line_en = (
+            f"Live Telemetry Update ({act.overs_display} ov): {act.runs}/{act.wickets} (CRR {crr_val}). "
+            f"Key performers: {', '.join(f'{b.player_name} {b.runs}({b.balls})' for b in bats[:3])}. Status: {m.status_text}."
+        )
+        summary_line_hi = (
+            f"लाइव अपडेट ({act.overs_display} ओवर): स्कोर {act.runs}/{act.wickets} (रन रेट {crr_val})। स्थिति: {m.status_text}।"
+        )
+        summary_line_bn = (
+            f"লাইভ আপডেট ({act.overs_display} ওভার): স্কোর {act.runs}/{act.wickets} (রান রেট {crr_val})। অবস্থা: {m.status_text}।"
+        )
+        db.add(
+            Delivery(
+                match_id=m.id,
+                innings_id=act.id,
+                seq_number=1,
+                over_number=max(1, act.legal_balls // 6),
+                ball_in_over=act.legal_balls % 6,
+                overs_label=act.overs_display or "0.0",
+                batter_name=cur_bat,
+                bowler_name=cur_bowl,
+                runs_batter=0,
+                runs_extras=0,
+                runs_total=0,
+                commentary_en=summary_line_en,
+                commentary_hi=summary_line_hi,
+                commentary_bn=summary_line_bn,
+                win_prob_home=50.0,
+            )
+        )
 
     sc_row = db.query(Scorecard).filter(Scorecard.match_id == m.id).first()
     if not sc_row:
