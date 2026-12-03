@@ -43,16 +43,17 @@ class _CricPulseAppState extends State<CricPulseApp> {
       themeMode: _themeMode,
       theme: ThemeData(
         brightness: Brightness.light,
-        colorSchemeSeed: const Color(0xFF0EA5E9),
+        colorSchemeSeed: const Color(0xFF00D9F5),
+        scaffoldBackgroundColor: const Color(0xFFF1F5F9),
         useMaterial3: true,
       ),
       darkTheme: ThemeData(
         brightness: Brightness.dark,
-        scaffoldBackgroundColor: const Color(0xFF050B16),
+        scaffoldBackgroundColor: const Color(0xFF030712),
         colorScheme: const ColorScheme.dark(
-          primary: Color(0xFF0EA5E9),
-          secondary: Color(0xFF10B981),
-          surface: Color(0xFF0B1528),
+          primary: Color(0xFF00D9F5),
+          secondary: Color(0xFF00F5A0),
+          surface: Color(0xFF0B1426),
         ),
         useMaterial3: true,
       ),
@@ -86,6 +87,7 @@ class CricPulseShell extends StatefulWidget {
 
 class _CricPulseShellState extends State<CricPulseShell> {
   int _tabIndex = 0;
+  String _feedFilter = 'ALL';
   Map<String, dynamic>? _homeData;
   bool _loading = true;
   String? _error;
@@ -106,7 +108,7 @@ class _CricPulseShellState extends State<CricPulseShell> {
   }
 
   Future<Map<String, dynamic>> _apiGet(String path) async {
-    final client = HttpClient()..connectionTimeout = const Duration(seconds: 8);
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 10);
     try {
       final req = await client.getUrl(Uri.parse('$kDefaultApiBase$path'));
       final resp = await req.close();
@@ -121,7 +123,7 @@ class _CricPulseShellState extends State<CricPulseShell> {
   }
 
   Future<Map<String, dynamic>> _apiPost(String path, Map<String, dynamic> payload) async {
-    final client = HttpClient()..connectionTimeout = const Duration(seconds: 12);
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 16);
     try {
       final req = await client.postUrl(Uri.parse('$kDefaultApiBase$path'));
       req.headers.set(HttpHeaders.contentTypeHeader, 'application/json');
@@ -137,13 +139,13 @@ class _CricPulseShellState extends State<CricPulseShell> {
     }
   }
 
-  Future<void> _loadDashboard() async {
+  Future<void> _loadDashboard({bool forceRefresh = false}) async {
     setState(() {
       _loading = true;
       _error = null;
     });
     try {
-      final data = await _apiGet('/api/v1/home');
+      final data = await _apiGet('/api/v1/home${forceRefresh ? "?refresh=true" : ""}');
       if (mounted) {
         setState(() {
           _homeData = data;
@@ -162,6 +164,9 @@ class _CricPulseShellState extends State<CricPulseShell> {
 
   Future<void> _askAi(String question) async {
     if (question.trim().isEmpty || _askingAi) return;
+    final liveList = (_homeData?['live_matches'] as List?) ?? [];
+    final firstMatchId = liveList.isNotEmpty ? (liveList.first['id']?.toString()) : null;
+
     setState(() {
       _askingAi = true;
       _chatMessages.add({'role': 'user', 'text': question.trim()});
@@ -171,7 +176,7 @@ class _CricPulseShellState extends State<CricPulseShell> {
       final res = await _apiPost('/api/v1/ai/chat', {
         'question': question.trim(),
         'language': widget.language,
-        'match_id': 'mat-ind-aus-live',
+        if (firstMatchId != null) 'match_id': firstMatchId,
       });
       if (mounted) {
         setState(() {
@@ -184,7 +189,7 @@ class _CricPulseShellState extends State<CricPulseShell> {
     } catch (e) {
       if (mounted) {
         setState(() {
-          _chatMessages.add({'role': 'assistant', 'text': 'Unable to reach CricPulse AI backend: $e'});
+          _chatMessages.add({'role': 'assistant', 'text': 'Unable to reach CricPulse Bedrock AI: $e'});
         });
       }
     } finally {
@@ -196,13 +201,31 @@ class _CricPulseShellState extends State<CricPulseShell> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+        backgroundColor: Colors.transparent,
+        elevation: 0,
+        title: Row(
           children: [
-            Text('CricPulse AI', style: TextStyle(fontWeight: FontWeight.w900, fontSize: 18)),
-            Text(
-              'Every Ball. Every Insight. Every Possibility.',
-              style: TextStyle(fontSize: 10, color: Color(0xFF38BDF8)),
+            Container(
+              width: 34,
+              height: 34,
+              decoration: BoxDecoration(
+                gradient: const LinearGradient(
+                  colors: [Color(0xFF00D9F5), Color(0xFF00F5A0)],
+                ),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: const Icon(Icons.bolt, color: Color(0xFF030712), size: 22),
+            ),
+            const SizedBox(width: 10),
+            const Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('CricPulse AI', style: TextStyle(fontWeight: FontWeight.w900, fontSize: 17)),
+                Text(
+                  'Live Scores · Bedrock Intelligence',
+                  style: TextStyle(fontSize: 10, color: Color(0xFF00F5A0)),
+                ),
+              ],
             ),
           ],
         ),
@@ -212,8 +235,8 @@ class _CricPulseShellState extends State<CricPulseShell> {
               value: widget.language,
               items: const [
                 DropdownMenuItem(value: 'en', child: Text('EN')),
-                DropdownMenuItem(value: 'hi', child: Text('हिन्दी')),
-                DropdownMenuItem(value: 'bn', child: Text('বাংলা')),
+                DropdownMenuItem(value: 'hi', child: Text('हिं')),
+                DropdownMenuItem(value: 'bn', child: Text('বাং')),
               ],
               onChanged: (v) {
                 if (v != null) widget.onLanguageChanged(v);
@@ -221,9 +244,13 @@ class _CricPulseShellState extends State<CricPulseShell> {
             ),
           ),
           IconButton(
+            onPressed: () => _loadDashboard(forceRefresh: true),
+            icon: const Icon(Icons.sync, size: 20),
+            tooltip: 'Sync Live Feed',
+          ),
+          IconButton(
             onPressed: widget.onCycleTheme,
-            icon: const Icon(Icons.brightness_6_outlined),
-            tooltip: 'Switch Dark / Light / System Theme',
+            icon: const Icon(Icons.brightness_6_outlined, size: 20),
           ),
         ],
       ),
@@ -232,9 +259,9 @@ class _CricPulseShellState extends State<CricPulseShell> {
         selectedIndex: _tabIndex,
         onDestinationSelected: (idx) => setState(() => _tabIndex = idx),
         destinations: const [
-          NavigationDestination(icon: Icon(Icons.sports_cricket), label: 'Matches'),
-          NavigationDestination(icon: Icon(Icons.emoji_events_outlined), label: 'Standings'),
-          NavigationDestination(icon: Icon(Icons.psychology_outlined), label: 'AI Coach'),
+          NavigationDestination(icon: Icon(Icons.local_fire_department_outlined), label: 'Arena'),
+          NavigationDestination(icon: Icon(Icons.emoji_events_outlined), label: 'Series'),
+          NavigationDestination(icon: Icon(Icons.auto_awesome_outlined), label: 'AI Coach'),
           NavigationDestination(icon: Icon(Icons.newspaper_outlined), label: 'News'),
         ],
       ),
@@ -252,9 +279,9 @@ class _CricPulseShellState extends State<CricPulseShell> {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              const Icon(Icons.cloud_off, size: 42, color: Colors.redAccent),
+              const Icon(Icons.cloud_off, size: 44, color: Colors.redAccent),
               const SizedBox(height: 12),
-              Text('Backend connection error: $_error', textAlign: TextAlign.center),
+              Text('Telemetry connection error: $_error', textAlign: TextAlign.center),
               const SizedBox(height: 12),
               FilledButton(onPressed: _loadDashboard, child: const Text('Retry')),
             ],
@@ -267,10 +294,20 @@ class _CricPulseShellState extends State<CricPulseShell> {
       final live = (_homeData!['live_matches'] as List? ?? []);
       final upcoming = (_homeData!['upcoming_matches'] as List? ?? []);
       final completed = (_homeData!['completed_matches'] as List? ?? []);
+      final all = [...live, ...completed, ...upcoming];
       final isDemo = (_homeData!['provider_mode']?['is_demo'] == true);
+      final hero = live.isNotEmpty ? live.first : (all.isNotEmpty ? all.first : null);
+
+      final filtered = _feedFilter == 'LIVE'
+          ? live
+          : _feedFilter == 'COMPLETED'
+              ? completed
+              : _feedFilter == 'UPCOMING'
+                  ? upcoming
+                  : all;
 
       return RefreshIndicator(
-        onRefresh: _loadDashboard,
+        onRefresh: () => _loadDashboard(forceRefresh: true),
         child: ListView(
           padding: const EdgeInsets.all(14),
           children: [
@@ -281,24 +318,37 @@ class _CricPulseShellState extends State<CricPulseShell> {
                 decoration: BoxDecoration(
                   color: Colors.amber.withValues(alpha: 0.14),
                   borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: Colors.amber.withValues(alpha: 0.5)),
                 ),
                 child: const Text(
-                  'DEMO MODE ACTIVE — Clearly tagged deterministic sample cricket fixtures.',
-                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: Colors.amber),
+                  'DEMO MODE ACTIVE — Sample cricket fixtures.',
+                  style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: Colors.amber),
                 ),
               ),
-            const Text('Live Matches', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 16)),
-            const SizedBox(height: 8),
-            ...live.map((m) => _buildMatchCard(m as Map<String, dynamic>)),
+            if (hero != null) _buildStadiumHeroCard(hero as Map<String, dynamic>),
             const SizedBox(height: 14),
-            const Text('Upcoming Fixtures', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 16)),
-            const SizedBox(height: 8),
-            ...upcoming.map((m) => _buildMatchCard(m as Map<String, dynamic>)),
-            const SizedBox(height: 14),
-            const Text('Completed Results', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 16)),
-            const SizedBox(height: 8),
-            ...completed.map((m) => _buildMatchCard(m as Map<String, dynamic>)),
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  for (final entry in [
+                    ['ALL', 'All (${all.length})'],
+                    ['LIVE', 'Live (${live.length})'],
+                    ['COMPLETED', 'Results (${completed.length})'],
+                    ['UPCOMING', 'Upcoming (${upcoming.length})'],
+                  ])
+                    Padding(
+                      padding: const EdgeInsets.only(right: 8),
+                      child: ChoiceChip(
+                        label: Text(entry[1], style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12)),
+                        selected: _feedFilter == entry[0],
+                        onSelected: (_) => setState(() => _feedFilter = entry[0]),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 12),
+            ...filtered.map((m) => _buildMatchCard(m as Map<String, dynamic>)),
           ],
         ),
       );
@@ -313,13 +363,14 @@ class _CricPulseShellState extends State<CricPulseShell> {
           final tr = tournaments[i] as Map<String, dynamic>;
           return Card(
             margin: const EdgeInsets.only(bottom: 12),
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
             child: ListTile(
-              leading: const Icon(Icons.emoji_events, color: Colors.amber),
+              leading: const CircleAvatar(
+                backgroundColor: Color(0x2200D9F5),
+                child: Icon(Icons.emoji_events, color: Color(0xFF00D9F5)),
+              ),
               title: Text(tr['name']?.toString() ?? '', style: const TextStyle(fontWeight: FontWeight.bold)),
               subtitle: Text('${tr['category']} · ${tr['format']} · Season ${tr['season']}'),
-              trailing: tr['is_demo'] == true
-                  ? const Chip(label: Text('DEMO', style: TextStyle(fontSize: 10)))
-                  : null,
             ),
           );
         },
@@ -335,12 +386,12 @@ class _CricPulseShellState extends State<CricPulseShell> {
                     padding: const EdgeInsets.all(16),
                     children: [
                       const Text(
-                        'Ask CricPulse AI Assistant (EN / हिन्दी / বাংলা)',
+                        'Ask CricPulse AI Assistant (Powered by AWS Bedrock)',
                         style: TextStyle(fontWeight: FontWeight.w800, fontSize: 15),
                       ),
-                      const SizedBox(height: 10),
+                      const SizedBox(height: 12),
                       ...[
-                        'Can India win this match and what is the RRR?',
+                        'Analyze the featured live match & win probability.',
                         'Compare Virat Kohli and Rohit Sharma.',
                         'Explain DLS in simple language.',
                       ].map(
@@ -366,12 +417,14 @@ class _CricPulseShellState extends State<CricPulseShell> {
                           left: isUser ? 36 : 0,
                           right: isUser ? 0 : 20,
                         ),
-                        padding: const EdgeInsets.all(12),
+                        padding: const EdgeInsets.all(13),
                         decoration: BoxDecoration(
-                          color: isUser
-                              ? const Color(0xFF0EA5E9).withValues(alpha: 0.2)
-                              : const Color(0xFF101E38),
-                          borderRadius: BorderRadius.circular(14),
+                          gradient: isUser
+                              ? const LinearGradient(colors: [Color(0x3300D9F5), Color(0x3300F5A0)])
+                              : null,
+                          color: isUser ? null : const Color(0xFF0D1930),
+                          borderRadius: BorderRadius.circular(16),
+                          border: Border.all(color: Colors.white12),
                         ),
                         child: Text(msg['text'] ?? '', style: const TextStyle(fontSize: 13)),
                       );
@@ -387,7 +440,7 @@ class _CricPulseShellState extends State<CricPulseShell> {
                   child: TextField(
                     controller: _aiController,
                     decoration: const InputDecoration(
-                      hintText: 'Ask about win prob, RRR, Kohli vs Rohit...',
+                      hintText: 'Ask Bedrock AI about live matches, players, DLS...',
                       border: OutlineInputBorder(),
                       isDense: true,
                     ),
@@ -415,14 +468,15 @@ class _CricPulseShellState extends State<CricPulseShell> {
         final summary = item['summary_${widget.language}'] ?? item['summary_en'] ?? '';
         return Card(
           margin: const EdgeInsets.only(bottom: 12),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
           child: Padding(
-            padding: const EdgeInsets.all(14),
+            padding: const EdgeInsets.all(15),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
                   item['category']?.toString().toUpperCase() ?? '',
-                  style: const TextStyle(fontSize: 10, fontWeight: FontWeight.w800, color: Color(0xFF10B981)),
+                  style: const TextStyle(fontSize: 10, fontWeight: FontWeight.w900, color: Color(0xFF00F5A0)),
                 ),
                 const SizedBox(height: 6),
                 Text(title.toString(), style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
@@ -436,71 +490,162 @@ class _CricPulseShellState extends State<CricPulseShell> {
     );
   }
 
+  Widget _buildStadiumHeroCard(Map<String, dynamic> match) {
+    final home = (match['home_team'] as Map<String, dynamic>? ?? {});
+    final away = (match['away_team'] as Map<String, dynamic>? ?? {});
+    final isLive = match['status'] == 'LIVE';
+    final homeProb = (match['home_win_prob'] as num?)?.toDouble() ?? 50.0;
+
+    return Container(
+      padding: const EdgeInsets.all(18),
+      decoration: BoxDecoration(
+        gradient: const LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [Color(0xFF0D1F3C), Color(0xFF061022)],
+        ),
+        borderRadius: BorderRadius.circular(22),
+        border: Border.all(color: const Color(0x5500D9F5)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(
+                match['tournament']?['short_name']?.toString() ?? 'FEATURED MATCH',
+                style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: Color(0xFF00D9F5)),
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+                decoration: BoxDecoration(
+                  color: isLive ? const Color(0x33FF3366) : const Color(0x2200F5A0),
+                  borderRadius: BorderRadius.circular(99),
+                ),
+                child: Text(
+                  isLive ? '● LIVE' : (match['status']?.toString() ?? ''),
+                  style: TextStyle(
+                    fontSize: 10,
+                    fontWeight: FontWeight.w900,
+                    color: isLive ? const Color(0xFFFF3366) : const Color(0xFF00F5A0),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(home['name']?.toString() ?? 'Home', style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13, color: Colors.white70)),
+                    const SizedBox(height: 4),
+                    Text(home['score']?.toString() ?? '-', style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 22, color: Colors.white, fontFamily: 'monospace')),
+                  ],
+                ),
+              ),
+              const Padding(
+                padding: EdgeInsets.symmetric(horizontal: 8),
+                child: Text('VS', style: TextStyle(fontWeight: FontWeight.w900, color: Color(0xFF00F5A0))),
+              ),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    Text(away['name']?.toString() ?? 'Away', textAlign: TextAlign.right, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13, color: Colors.white70)),
+                    const SizedBox(height: 4),
+                    Text(away['score']?.toString() ?? '-', style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 22, color: Colors.white, fontFamily: 'monospace')),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(8),
+            child: LinearProgressIndicator(
+              value: (homeProb / 100.0).clamp(0.05, 0.95),
+              minHeight: 7,
+              backgroundColor: const Color(0xFF00F5A0),
+              valueColor: const AlwaysStoppedAnimation<Color>(Color(0xFF00D9F5)),
+            ),
+          ),
+          const SizedBox(height: 10),
+          Text(
+            match['status_text']?.toString() ?? '',
+            style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: Color(0xFF00F5A0)),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildMatchCard(Map<String, dynamic> match) {
     final home = (match['home_team'] as Map<String, dynamic>? ?? {});
     final away = (match['away_team'] as Map<String, dynamic>? ?? {});
-    final isDemo = match['is_demo'] == true;
     final isLive = match['status'] == 'LIVE';
 
     return Card(
-      margin: const EdgeInsets.only(bottom: 10),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+      margin: const EdgeInsets.only(bottom: 11),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(18),
+        side: BorderSide(color: Colors.white.withValues(alpha: 0.08)),
+      ),
       child: Padding(
-        padding: const EdgeInsets.all(14),
+        padding: const EdgeInsets.all(15),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
+                Expanded(
+                  child: Text(
+                    '${match['tournament']?['short_name'] ?? match['format']} · ${match['venue'] ?? ''}',
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 11, color: Color(0xFF00D9F5), fontWeight: FontWeight.w700),
+                  ),
+                ),
                 Text(
-                  '${match['tournament']?['short_name'] ?? match['format']} · ${match['city'] ?? ''}',
-                  style: const TextStyle(fontSize: 11, color: Color(0xFF38BDF8), fontWeight: FontWeight.w700),
-                ),
-                Row(
-                  children: [
-                    if (isDemo)
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                        margin: const EdgeInsets.only(right: 6),
-                        decoration: BoxDecoration(
-                          color: Colors.amber.withValues(alpha: 0.2),
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                        child: const Text('DEMO', style: TextStyle(fontSize: 10, fontWeight: FontWeight.w800, color: Colors.amber)),
-                      ),
-                    Text(
-                      isLive ? '● LIVE' : (match['status']?.toString() ?? ''),
-                      style: TextStyle(
-                        fontSize: 11,
-                        fontWeight: FontWeight.w800,
-                        color: isLive ? const Color(0xFF10B981) : Colors.grey,
-                      ),
-                    ),
-                  ],
+                  isLive ? '● LIVE' : (match['status']?.toString() ?? ''),
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w900,
+                    color: isLive ? const Color(0xFFFF3366) : Colors.grey,
+                  ),
                 ),
               ],
             ),
-            const SizedBox(height: 10),
+            const SizedBox(height: 12),
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Text(home['name']?.toString() ?? 'Home', style: const TextStyle(fontWeight: FontWeight.bold)),
-                Text('${home['score']} (${home['overs']} ov)', style: const TextStyle(fontFamily: 'monospace', fontWeight: FontWeight.w800)),
+                Expanded(child: Text(home['name']?.toString() ?? 'Home', style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 14))),
+                Text(
+                  '${home['score']}${home['overs'] != null && home['overs'] != '-' ? " (${home['overs']})" : ""}',
+                  style: const TextStyle(fontFamily: 'monospace', fontWeight: FontWeight.w800, fontSize: 14),
+                ),
               ],
             ),
-            const SizedBox(height: 6),
+            const SizedBox(height: 8),
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Text(away['name']?.toString() ?? 'Away', style: const TextStyle(fontWeight: FontWeight.bold)),
-                Text('${away['score']} (${away['overs']} ov)', style: const TextStyle(fontFamily: 'monospace', fontWeight: FontWeight.w800)),
+                Expanded(child: Text(away['name']?.toString() ?? 'Away', style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 14))),
+                Text(
+                  '${away['score']}${away['overs'] != null && away['overs'] != '-' ? " (${away['overs']})" : ""}',
+                  style: const TextStyle(fontFamily: 'monospace', fontWeight: FontWeight.w800, fontSize: 14),
+                ),
               ],
             ),
             const SizedBox(height: 10),
             Text(
               match['status_text']?.toString() ?? '',
-              style: const TextStyle(fontSize: 12, color: Color(0xFF10B981), fontWeight: FontWeight.w600),
+              style: const TextStyle(fontSize: 12, color: Color(0xFF00F5A0), fontWeight: FontWeight.w600),
             ),
           ],
         ),

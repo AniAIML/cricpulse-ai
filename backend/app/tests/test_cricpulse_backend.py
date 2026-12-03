@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import os
 os.environ["DATABASE_URL"] = "sqlite:///./test_cricpulse.db"
+os.environ["CRICAPI_KEY"] = ""
+os.environ["CRICKET_PROVIDER"] = "demo"
 
 from fastapi.testclient import TestClient
 import pytest

@@ -27,7 +27,7 @@ from app.models.entities import (
 
 def serialize_team_mini(t: Team | None) -> dict[str, Any]:
     if not t:
-        return {"id": "", "code": "TBA", "name": "TBA", "short_name": "TBA", "primary_color": "#0EA5E9"}
+        return {"id": "", "code": "TBA", "name": "TBA", "short_name": "TBA", "logo_url": "", "primary_color": "#00D9F5", "secondary_color": "#00F5A0"}
     return {
         "id": t.id,
         "code": t.code,
@@ -35,6 +35,7 @@ def serialize_team_mini(t: Team | None) -> dict[str, Any]:
         "short_name": t.short_name,
         "team_type": t.team_type,
         "country": t.country,
+        "logo_url": t.logo_url or "",
         "primary_color": t.primary_color,
         "secondary_color": t.secondary_color,
     }
@@ -45,6 +46,7 @@ def serialize_match_card(db: Session, m: Match) -> dict[str, Any]:
     away = db.query(Team).filter(Team.id == m.away_team_id).first()
     trn = db.query(Tournament).filter(Tournament.id == m.tournament_id).first()
     innings_rows = db.query(Innings).filter(Innings.match_id == m.id).order_by(Innings.innings_number).all()
+    pred = db.query(Prediction).filter(Prediction.match_id == m.id).first()
 
     home_inn = next((i for i in reversed(innings_rows) if i.batting_team_id == m.home_team_id), None)
     away_inn = next((i for i in reversed(innings_rows) if i.batting_team_id == m.away_team_id), None)
@@ -74,6 +76,9 @@ def serialize_match_card(db: Session, m: Match) -> dict[str, Any]:
         "max_overs": m.max_overs,
         "crr": crr,
         "rrr": rrr,
+        "home_win_prob": pred.home_win_prob if pred else 50.0,
+        "away_win_prob": pred.away_win_prob if pred else 50.0,
+        "momentum_label": pred.momentum_label if pred else "Balanced contest",
         "is_featured": m.is_featured,
         "is_demo": m.is_demo,
         "provider_source": m.provider_source,

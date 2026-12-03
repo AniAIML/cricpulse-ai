@@ -390,16 +390,16 @@ Write a crisp, insightful Markdown answer (under 200 words) in {lang_name}."""
     pref = settings.ai_provider.lower().strip()
 
     try:
-        if pref in {"auto", "gemini"} and settings.gemini_api_key.strip():
-            reply_text, prov = await _call_gemini(prompt)
+        if pref in {"auto", "bedrock"} and settings.bedrock_enabled:
+            reply_text, prov = await asyncio.to_thread(_call_bedrock_sync, prompt)
             if reply_text and prov:
                 provider_used = prov
         if reply_text is None and pref in {"auto", "openai"} and settings.openai_api_key.strip():
             reply_text, prov = await _call_openai_compatible(prompt)
             if reply_text and prov:
                 provider_used = prov
-        if reply_text is None and pref in {"auto", "bedrock"} and settings.bedrock_enabled:
-            reply_text, prov = await asyncio.to_thread(_call_bedrock_sync, prompt)
+        if reply_text is None and pref in {"auto", "gemini"} and settings.gemini_api_key.strip():
+            reply_text, prov = await _call_gemini(prompt)
             if reply_text and prov:
                 provider_used = prov
     except Exception:

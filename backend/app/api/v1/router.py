@@ -48,6 +48,7 @@ from app.schemas.api_schemas import (
     SubscriptionUpdateRequest,
     TeamCompareRequest,
 )
+from app.services.live_sync import enrich_match_scorecard_from_cricapi, sync_cricapi_into_db
 from app.services.seed_service import EDITORIAL_NEWS_STORE
 from app.services.serializers import (
     serialize_match_analytics,
@@ -126,13 +127,26 @@ async def health_check(db: Session = Depends(get_db)):
 
 
 @router.get("/home", tags=["dashboard"])
-async def get_home_dashboard(db: Session = Depends(get_db), user: User | None = Depends(get_optional_user)):
-    all_matches = db.query(Match).order_by(Match.start_time.asc()).all()
+async def get_home_dashboard(
+    refresh: bool = Query(default=False),
+    db: Session = Depends(get_db),
+    user: User | None = Depends(get_optional_user),
+):
+    await sync_cricapi_into_db(db, force=refresh)
+    all_matches = db.query(Match).order_by(Match.start_time.desc()).all()
     cards = [serialize_match_card(db, m) for m in all_matches]
     live = [c for c in cards if c["status"] == "LIVE"]
-    upcoming = [c for c in cards if c["status"] == "UPCOMING"]
+    upcoming = sorted([c for c in cards if c["status"] == "UPCOMING"], key=lambda x: x["start_time"] or "")
     completed = [c for c in cards if c["status"] == "COMPLETED"]
-    featured = [c for c in cards if c["is_featured"]] or live[:2]
+    featured = (live + completed + upcoming)[:3]
+
+    tournaments_q = db.query(Tournament)
+    active_prov = cricket_data_service.active_provider()
+    if not active_prov.is_demo:
+        live_trns = tournaments_q.filter(Tournament.is_demo == False).limit(10).all()  # noqa: E712
+        tournaments_rows = live_trns if live_trns else tournaments_q.limit(6).all()
+    else:
+        tournaments_rows = tournaments_q.all()
 
     tournaments = [
         {
@@ -147,7 +161,7 @@ async def get_home_dashboard(db: Session = Depends(get_db), user: User | None = 
             "banner_color": t.banner_color,
             "is_demo": t.is_demo,
         }
-        for t in db.query(Tournament).all()
+        for t in tournaments_rows
     ]
     popular_players = [
         serialize_player_full(db, p)
@@ -163,7 +177,7 @@ async def get_home_dashboard(db: Session = Depends(get_db), user: User | None = 
             "primary_color": t.primary_color,
             "icc_ranking_t20": t.icc_ranking_t20,
         }
-        for t in db.query(Team).all()
+        for t in db.query(Team).limit(16).all()
     ]
 
     fav_team_ids: list[str] = []
@@ -172,7 +186,26 @@ async def get_home_dashboard(db: Session = Depends(get_db), user: User | None = 
         if pref:
             fav_team_ids = json.loads(pref.favorite_team_ids or "[]")
 
-    active_prov = cricket_data_service.active_provider()
+    spot_match = featured[0] if featured else None
+    spotlight = (
+        {
+            "headline": f"{spot_match['home_team']['name']} vs {spot_match['away_team']['name']} — {spot_match['tournament']['short_name']}",
+            "insight": (
+                f"{spot_match['status_text']} · Win Probability: "
+                f"{spot_match['home_team']['code']} {spot_match['home_win_prob']}% vs "
+                f"{spot_match['away_team']['code']} {spot_match['away_win_prob']}% "
+                f"(CRR {spot_match['crr']}). Ask AWS Bedrock AI for live tactical scenarios."
+            ),
+            "match_id": spot_match["id"],
+        }
+        if spot_match
+        else {
+            "headline": "CricPulse AI Live Telemetry Ready",
+            "insight": "Select any fixture to run Bedrock AI match analysis and win-probability projections.",
+            "match_id": "",
+        }
+    )
+
     return {
         "provider_mode": {
             "provider_id": active_prov.provider_id,
@@ -188,25 +221,22 @@ async def get_home_dashboard(db: Session = Depends(get_db), user: User | None = 
         "teams": teams,
         "news": EDITORIAL_NEWS_STORE[:4],
         "favorite_team_ids": fav_team_ids,
-        "ai_spotlight": {
-            "headline": "India hold a 76.1% analytical edge in the Wankhede T20 chase (DEMO MATCH)",
-            "insight": "With Virat Kohli 54*(34) set against pace and 7 wickets in hand, India's CRR (9.86) leads the RRR (8.73) entering the final 22 deliveries.",
-            "match_id": "mat-ind-aus-live",
-        },
+        "ai_spotlight": spotlight,
     }
 
 
 # ========================== MATCHES & LIVE CENTRE ==========================
 
 @router.get("/matches", tags=["matches"])
-def list_matches(
+async def list_matches(
     status: str | None = Query(default=None),
     format: str | None = Query(default=None),
     tournament_id: str | None = Query(default=None),
     page: int = Query(default=1, ge=1),
-    page_size: int = Query(default=20, ge=1, le=50),
+    page_size: int = Query(default=24, ge=1, le=50),
     db: Session = Depends(get_db),
 ):
+    await sync_cricapi_into_db(db)
     q = db.query(Match)
     if status:
         q = q.filter(Match.status == status.upper())
@@ -215,7 +245,7 @@ def list_matches(
     if tournament_id:
         q = q.filter(Match.tournament_id == tournament_id)
     total = q.count()
-    rows = q.order_by(Match.start_time.asc()).offset((page - 1) * page_size).limit(page_size).all()
+    rows = q.order_by(Match.start_time.desc()).offset((page - 1) * page_size).limit(page_size).all()
     return {
         "items": [serialize_match_card(db, m) for m in rows],
         "page": page,
@@ -256,14 +286,16 @@ def get_completed_matches(db: Session = Depends(get_db)):
 
 
 @router.get("/matches/{match_id}", tags=["matches"])
-def get_match_overview(match_id: str, db: Session = Depends(get_db)):
+async def get_match_overview(match_id: str, db: Session = Depends(get_db)):
     m = _find_match_or_404(db, match_id)
+    await enrich_match_scorecard_from_cricapi(db, m)
     return serialize_match_detail(db, m)
 
 
 @router.get("/matches/{match_id}/scorecard", tags=["matches"])
-def get_match_scorecard(match_id: str, db: Session = Depends(get_db)):
+async def get_match_scorecard(match_id: str, db: Session = Depends(get_db)):
     m = _find_match_or_404(db, match_id)
+    await enrich_match_scorecard_from_cricapi(db, m)
     return serialize_scorecard(db, m)
 
 
